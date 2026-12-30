@@ -1,0 +1,77 @@
+name: build-imusic-ios18
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-imusic-ios18-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          swift --version
+
+      - name: Install XcodeGen
+        run: |
+          set -euo pipefail
+          curl -fsSLo /tmp/xcodegen.zip "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip" || true
+          if [ -s /tmp/xcodegen.zip ] && unzip -tq /tmp/xcodegen.zip >/dev/null 2>&1; then
+            unzip -qo /tmp/xcodegen.zip -d "$HOME"
+            echo "$HOME/xcodegen/bin" >> "$GITHUB_PATH"
+          else
+            brew install xcodegen
+          fi
+          (xcodegen --version || "$HOME/xcodegen/bin/xcodegen" --version)
+
+      - name: Generate Xcode project
+        working-directory: platforms/ios/ios
+        run: xcodegen generate
+
+      - name: Build unsigned iOS app (iOS 18 deployment target)
+        working-directory: platforms/ios/ios
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project KumoneIOS.xcodeproj \
+            -scheme KumoneIOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM= \
+            build
+
+      - name: Package unsigned IPA
+        working-directory: platforms/ios/ios
+        run: |
+          set -euo pipefail
+          app="build/Build/Products/Release-iphoneos/iMusic.app"
+          test -d "$app"
+          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist" || true
+          mkdir -p dist/Payload
+          rm -rf dist/Payload/iMusic.app
+          cp -R "$app" dist/Payload/iMusic.app
+          ditto -c -k --sequesterRsrc --keepParent dist/Payload dist/imusic_ios18_unsigned.ipa
+          ls -lh dist/imusic_ios18_unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iMusic-ios18-unsigned-ipa
+          path: platforms/ios/ios/dist/imusic_ios18_unsigned.ipa
+          if-no-files-found: error
